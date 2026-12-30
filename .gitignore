@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+# google-services.json is NOT a secret and MUST be committed for CI builds
+# to include Firebase config. Do not ignore it.
+*.jks
+*.keystore
+keystore.properties

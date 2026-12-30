@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "225869018647",
+    "project_id": "nk-trader",
+    "storage_bucket": "nk-trader.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:225869018647:android:653181ccef5eeb0df08e52",
+        "android_client_info": {
+          "package_name": "com.devnitrade.cryptonixx"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB1Vs66oqIZdMHRWxtknuA5qGS2TJGETj4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
