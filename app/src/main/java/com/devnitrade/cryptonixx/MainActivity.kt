@@ -19,6 +19,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebSettings
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
@@ -42,6 +43,10 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var bridgeAttached = false
+    private var pausedAtMs = 0L
+    private var lastPath: String? = null
+    private var loginReloadAtMs = 0L
+    private var swPurgedThisProcess = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,7 +65,7 @@ class MainActivity : ComponentActivity() {
         pendingUrl = target
         registerConnectivity()
         if (!isOnline()) showOffline()
-        else if (savedInstanceState == null) loadPending() else { webView.restoreState(savedInstanceState); pageLoaded = true }
+        else loadPending() // never restore a stale page: fresh shell every app start, session lives in cookies/storage
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (webView.canGoBack()) webView.goBack() else finish() }
         })
@@ -74,14 +79,24 @@ class MainActivity : ComponentActivity() {
         if (isOnline()) loadPending() else showOffline()
     }
 
-    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); webView.saveState(outState) }
-    override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+    override fun onPause() { super.onPause(); pausedAtMs = System.currentTimeMillis(); CookieManager.getInstance().flush() }
+    override fun onResume() {
+        super.onResume(); webView.onResume()
+        // WebView timers/listeners stall in background; a long-backgrounded
+        // page can show a stale balance. Fresh-load on return (session kept).
+        if (pausedAtMs > 0 && System.currentTimeMillis() - pausedAtMs > 60_000 && isOnline() && pageLoaded) {
+            webView.clearCache(true); pageLoaded = false; pendingUrl = UrlPolicy.safeTarget(webView.url); loadPending()
+        }
+        pausedAtMs = 0
+    }
 
     private fun setupWebView() {
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(webView, true)
+        webView.clearCache(true) // HTTP cache only; cookies/localStorage/auth untouched
         webView.settings.apply {
+            cacheMode = WebSettings.LOAD_NO_CACHE
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -115,7 +130,7 @@ class MainActivity : ComponentActivity() {
                 offlineView.visibility = View.GONE
                 errorView.visibility = View.GONE
                 syncBridge(url)
-                if (UrlPolicy.isTrusted(url)) announceTokenToPage()
+                if (UrlPolicy.isTrusted(url)) { announceTokenToPage(); purgeServiceWorkerOnce(); reloadAfterLogin(url) }
             }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
@@ -127,6 +142,31 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    /** A service worker from an older bundle can serve a stale shell in
+     *  WebView long after the website updated. Unregister + drop its caches
+     *  once per process, then reload fresh (guarded, no loop). */
+    private fun purgeServiceWorkerOnce() {
+        if (swPurgedThisProcess) return; swPurgedThisProcess = true
+        webView.evaluateJavascript(
+            "(async()=>{try{if(!('serviceWorker' in navigator))return 'none';" +
+            "const regs=await navigator.serviceWorker.getRegistrations();" +
+            "const had=!!navigator.serviceWorker.controller||regs.length>0;" +
+            "await Promise.all(regs.map(r=>r.unregister()));" +
+            "if(window.caches){const ks=await caches.keys();await Promise.all(ks.map(k=>caches.delete(k)));}" +
+            "return had?'purged':'clean';}catch(e){return 'err';}})()",
+        ) { result -> if (result?.contains("purged") == true) { webView.clearCache(true); webView.reload() } }
+    }
+    /** Login transition inside WebView: reload once so account state hydrates
+     *  fresh from the server instead of a pre-login local mirror. */
+    private fun reloadAfterLogin(url: String?) {
+        val path = try { Uri.parse(url).path ?: "" } catch (e: Exception) { "" }
+        val wasAuth = lastPath?.let { it.contains("signin") || it.contains("login") || it.contains("signup") } == true
+        val nowApp = path.startsWith("/trade") || path == "/" || path.isEmpty()
+        lastPath = path
+        if (wasAuth && nowApp && System.currentTimeMillis() - loginReloadAtMs > 15_000) {
+            loginReloadAtMs = System.currentTimeMillis(); webView.clearCache(true); webView.reload()
+        }
+    }
     private fun isOnline(): Boolean {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.activeNetwork ?: return false
