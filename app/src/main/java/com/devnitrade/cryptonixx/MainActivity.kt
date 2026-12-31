@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var lastPath: String? = null
     private var loginReloadAtMs = 0L
     private var swPurgedThisProcess = false
+    private var mirrorClearedThisProcess = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,7 +131,12 @@ class MainActivity : ComponentActivity() {
                 offlineView.visibility = View.GONE
                 errorView.visibility = View.GONE
                 syncBridge(url)
-                if (UrlPolicy.isTrusted(url)) { announceTokenToPage(); purgeServiceWorkerOnce(); reloadAfterLogin(url) }
+                if (UrlPolicy.isTrusted(url)) { announceTokenToPage(); purgeServiceWorkerOnce(); reloadAfterLogin(url)
+                    // Already-logged-in app start: drop stale account mirror
+                    // once so balance hydrates from server, not localStorage.
+                    val p = try { Uri.parse(url).path ?: "" } catch (e: Exception) { "" }
+                    if (!mirrorClearedThisProcess && p.startsWith("/trade")) { mirrorClearedThisProcess = true; clearAccountMirrorThenReload() }
+                }
             }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
@@ -156,15 +162,29 @@ class MainActivity : ComponentActivity() {
             "return had?'purged':'clean';}catch(e){return 'err';}})()",
         ) { result -> if (result?.contains("purged") == true) { webView.clearCache(true); webView.reload() } }
     }
-    /** Login transition inside WebView: reload once so account state hydrates
-     *  fresh from the server instead of a pre-login local mirror. */
+    /** Login transition inside WebView: the website keeps a local account
+     *  mirror (balance/history) in localStorage under
+     *  'nk-trader:firestore-account:{uid}'. In Android WebView that mirror
+     *  survives across logins and can hydrate a stale balance while the
+     *  trades listener (server) shows fresh history — exactly NIrob's
+     *  app-only balance bug. Clear ONLY the account-mirror/sync keys on the
+     *  trusted origin (Firebase auth keys untouched, session preserved),
+     *  then reload so balance hydrates from the server. */
+    private fun clearAccountMirrorThenReload() {
+        webView.evaluateJavascript(
+            "(function(){try{var p=['nk-trader:firestore-account:','cryptonixx:sync-quota-backoff','cryptonixx:sync-diagnostic'];" +
+            "var ks=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);" +
+            "if(k&&p.some(function(x){return k.indexOf(x)===0;}))ks.push(k);}" +
+            "ks.forEach(function(k){localStorage.removeItem(k);});return ks.length;}catch(e){return -1;}})()",
+        ) { webView.clearCache(true); webView.reload() }
+    }
     private fun reloadAfterLogin(url: String?) {
         val path = try { Uri.parse(url).path ?: "" } catch (e: Exception) { "" }
         val wasAuth = lastPath?.let { it.contains("signin") || it.contains("login") || it.contains("signup") } == true
         val nowApp = path.startsWith("/trade") || path == "/" || path.isEmpty()
         lastPath = path
         if (wasAuth && nowApp && System.currentTimeMillis() - loginReloadAtMs > 15_000) {
-            loginReloadAtMs = System.currentTimeMillis(); webView.clearCache(true); webView.reload()
+            loginReloadAtMs = System.currentTimeMillis(); clearAccountMirrorThenReload()
         }
     }
     private fun isOnline(): Boolean {
